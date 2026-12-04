@@ -1,4 +1,5 @@
 #include "server.h"
+#include "exmachina.h"
 
 #define HTTP_MAX_CLIENTS 50
 #define HTTP_MIN_BUF_SIZE 4096
@@ -1270,6 +1271,41 @@ void respond_request(http_request_t *req) {
             "{\"enable\":%s,\"enable_auth\":%s,\"auth_user\":\"%s\",\"note\":\"applies after restart\"}",
             app_config.onvif_enable ? "true" : "false", app_config.onvif_enable_auth ? "true" : "false",
             esc_onvif_user);
+        send_and_close(req->clntFd, response, respLen);
+        return;
+    }
+    if (EQUALS(req->uri, "/api/epoccam")) {
+        int save_err = 0;
+        if (req->query) {
+            while (req->query) {
+                char *value = split(&req->query, "&");
+                if (!value || !*value) continue;
+                unescape_uri(value);
+                char *key = split(&value, "=");
+                if (!key || !*key || !value || !*value) continue;
+                if (EQUALS(key, "enable")) {
+                    bool want = EQUALS_CASE(value, "true") || EQUALS(value, "1");
+                    if (want != app_config.epoccam_enable) {
+                        app_config.epoccam_enable = want;
+                        exmachina_set_enabled(want);
+                        /* Takes effect now AND is saved now: an Apply that only
+                           lived in memory would be gone after the next restart.
+                           Committing drops the .bak that the save leaves, which
+                           would otherwise be rolled back to on a reboot. */
+                        save_err = app_config_save();
+                        if (!save_err) app_config_commit();
+                    }
+                }
+            }
+        }
+        respLen = sprintf(response,
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: application/json;charset=UTF-8\r\n"
+            "Connection: close\r\n"
+            "\r\n"
+            "{\"enable\":%s,\"port\":%d,\"status\":\"%s\",\"saved\":%s}",
+            app_config.epoccam_enable ? "true" : "false", EXM_PORT,
+            exmachina_status(), save_err ? "false" : "true");
         send_and_close(req->clntFd, response, respLen);
         return;
     }

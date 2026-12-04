@@ -268,6 +268,11 @@ void mdnsd_stop(struct mdnsd *s);
 // sets the hostname for the given MDNS responder instance
 void mdnsd_set_hostname(struct mdnsd *svr, const char *hostname, uint32_t ip);
 
+// Interface address (network byte order) to join the mDNS multicast group on and
+// to send from. Call before mdnsd_start(). 0 (the default) lets the kernel pick via
+// the routing table, which fails if no route to 224.0.0.251 exists yet (at boot).
+void mdnsd_set_interface(uint32_t ip_be);
+
 // sets the hostname for the given MDNS responder instance, with an ipv6 address
 void mdnsd_set_hostname_v6(struct mdnsd *svr, const char *hostname, struct in6_addr *addr);
 

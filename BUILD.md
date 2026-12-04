@@ -38,6 +38,14 @@ identical to the deployed one. (The convenience copies of just the changed
 files in [`divinus/`](divinus/) are a diff reference; `divinus-src/` is what you
 actually build.)
 
+**After changing a header (for example a field in `src/app_config.h`), do a full
+rebuild:** `make -C src clean && ./build.sh hisi-v4`. The Makefile does not track
+header dependencies, so a partial rebuild links objects compiled against the old
+struct layout with ones compiled against the new one. It builds and starts, then
+reads fields at the wrong offsets — in practice a crash-loop under the
+supervisor with an unrelated-looking message such as "[rtsp] One or both
+credential fields have been left empty!" when the config is fine.
+
 ## 2. Base firmware (OpenIPC)
 
 Flash OpenIPC onto the converter. The image and split used here are in

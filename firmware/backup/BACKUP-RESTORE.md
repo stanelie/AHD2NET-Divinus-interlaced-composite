@@ -1,16 +1,12 @@
 # Flash backup — AHD2NET (GK7205V200 + TP9950), OpenIPC + weave pipeline
 
-The release image: 8 MB NOR flash, raw partition dumps. Refreshed 2026-10-29
-(v1.1.0) from a working unit. It adds, over the first backup:
-- `S99bootok` replacement — without it the 3rd consecutive reboot boots FAILSAFE
-  (see `divinus/RUN.md`, "Boot counter and FAILSAFE"),
-- `S32macname` — unique hostname per unit from its MAC,
-- the clean-restart weave shutdown + S96 respawn supervisor, and the ExMachino
-  SPS/PPS config fix.
-`uboot.bin`/`env.bin` are unchanged from the first backup, so the image's MAC is
-still the default `5a:d3:7a:2a:47:69`; `flash/flash_ahd2net.py` patches it per
-unit. The overlay was cleaned of shell history and crash logs before the dump.
-`firmware.bin` and `overlay_rootfs_data.bin` are the matching partitions.
+The release image: 8 MB NOR flash, raw partition dumps, refreshed 2026-12-04 (v1.2.0) from a
+working unit. Over v1.1.0 it adds the EpocCam on/off switch (Network page), the stalled-viewer
+fix, the mDNS start-up and query fixes, and the waiting `S96divinus stop`. The overlay was
+prepared for the dump: the release sample config, generic hostname files (so no unit's
+identity ships), and no shell history or crash logs. `uboot.bin`/`env.bin` are unchanged, so
+the image's MAC is still the default `5a:d3:7a:2a:47:69`; `flash/flash_ahd2net.py` patches it
+per unit. `firmware.bin` and `overlay_rootfs_data.bin` are the matching partitions.
 
 ## Files
 | file | size | partition | contents |

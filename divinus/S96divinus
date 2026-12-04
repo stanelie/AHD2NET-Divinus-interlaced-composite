@@ -42,10 +42,27 @@ case "$1" in
 		[ -f "$SUPPID" ] && kill "$(cat "$SUPPID")" 2>/dev/null
 		rm -f "$SUPPID"
 		P=$(pidof divinus)
-		[ -n "$P" ] && kill $P
+		if [ -n "$P" ]; then
+			kill $P
+			# Wait for the clean shutdown to finish: it releases the listening
+			# ports and the MPP buffers. Returning at once let a following
+			# "start" (restart does that) race the dying instance for them, and
+			# the new one came up with RTSP / EpocCam unable to bind. KILL only
+			# as a last resort -- it can wedge the TP9950 i2c bus.
+			i=0
+			while pidof divinus >/dev/null 2>&1 && [ $i -lt 20 ]; do
+				sleep 1
+				i=$((i + 1))
+			done
+			if pidof divinus >/dev/null 2>&1; then
+				echo "divinus did not exit in 20s; killing it"
+				killall -9 divinus
+				sleep 1
+			fi
+		fi
 		;;
 	restart)
-		"$0" stop; sleep 2; "$0" start
+		"$0" stop; sleep 1; "$0" start
 		;;
 	*)
 		echo "usage: $0 {start|stop|restart}"

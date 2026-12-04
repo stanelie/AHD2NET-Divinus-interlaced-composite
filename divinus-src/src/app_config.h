@@ -55,6 +55,9 @@ struct AppConfig {
     char onvif_auth_user[32];
     char onvif_auth_pass[32];
 
+    // [epoccam]
+    bool epoccam_enable;
+
     // [rtsp]
     bool rtsp_enable;
     bool rtsp_enable_auth;
@@ -123,4 +126,5 @@ struct AppConfig {
 extern struct AppConfig app_config;
 enum ConfigError app_config_parse(void);
 void app_config_restore(void);
+void app_config_commit(void);
 int app_config_save(void);

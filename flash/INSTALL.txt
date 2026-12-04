@@ -86,6 +86,8 @@ dropped packet on some adapters; the helper above avoids that.
   RTSP:       rtsp://<ip>:554/        (use TCP transport in VLC)
   Web/MJPEG:  http://<ip>/
   ExMachino:  <ip>:5054               (also advertised via mDNS)
+              Switch it ON/OFF in the web UI: Network > EpocCam > Apply. It takes
+              effect at once and is saved (it survives restarts and reboots).
 
 To change a unit's MAC later:   ssh root@<ip> "fw_setenv ethaddr 02:ab:cd:12:34:56"
 then reboot (lower-case, and unique on your LAN).

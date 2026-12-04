@@ -38,13 +38,34 @@ void network_init(void) {
     configured = 1;
 }
 
+static pthread_mutex_t mdns_mtx = PTHREAD_MUTEX_INITIALIZER;
+
+/* The responder can fail to come up at boot -- no route to the multicast
+   group yet, say -- and used to stay down until the next restart, leaving
+   the unit undiscoverable. Keep trying for two minutes. */
+static void *mdns_retry_thread(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 60 && keepRunning && !mdns; i++) {
+        sleep(2);
+        if (mdns_start() == EXIT_SUCCESS) {
+            HAL_INFO("mdns", "Started on retry %d\n", i + 1);
+            exmachina_mdns_ready();
+            break;
+        }
+    }
+    return NULL;
+}
+
 int network_start(void) {
     network_init();
     if (!configured)
         return EXIT_FAILURE;
 
-    if (app_config.mdns_enable)
-        mdns_start();
+    if (app_config.mdns_enable && mdns_start() != EXIT_SUCCESS) {
+        pthread_t t;
+        if (!pthread_create(&t, NULL, mdns_retry_thread, NULL))
+            pthread_detach(t);
+    }
 
     if (app_config.onvif_enable)
         start_onvif();
@@ -55,6 +76,8 @@ int network_start(void) {
 }
 
 void network_stop(void) {
+    exmachina_stop();
+
     if (app_config.mdns_enable)
         mdns_stop();
 
@@ -65,8 +88,17 @@ void network_stop(void) {
 int mdns_start(void) {
     char hostname[71];
 
-    if (!(mdns = mdnsd_start()))
+    pthread_mutex_lock(&mdns_mtx);
+    if (mdns) {                       /* already up (retry thread vs. a toggle) */
+        pthread_mutex_unlock(&mdns_mtx);
+        return EXIT_SUCCESS;
+    }
+
+    mdnsd_set_interface(htonl(ip_to_int(netinfo.ipaddr[0])));
+    if (!(mdns = mdnsd_start())) {
+        pthread_mutex_unlock(&mdns_mtx);
         HAL_ERROR("mdns", "Failed to start mDNS server!\n");
+    }
 
     strcpy(hostname, netinfo.host);
     strcat(hostname, ".local");
@@ -79,12 +111,15 @@ int mdns_start(void) {
         mdnsd_add_rr(mdns, entry);
     }
 
+    pthread_mutex_unlock(&mdns_mtx);
     return EXIT_SUCCESS;
 }
 
 void mdns_stop(void) {
+    pthread_mutex_lock(&mdns_mtx);
     if (mdns)
         mdnsd_stop(mdns);
 
     mdns = NULL;
+    pthread_mutex_unlock(&mdns_mtx);
 }

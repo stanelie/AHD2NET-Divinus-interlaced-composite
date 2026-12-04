@@ -37,6 +37,9 @@
 		.vc { position: relative; top: 40%; transform: perspective(1px) translateY(-45%); }
 		.box { vertical-align: top; }
 		.box td { padding: .5em; }
+		.epoc-row { margin-top: 1em; }
+		.epoc-box > fieldset { min-width: 14em; }
+		#epoccam_status, #epoccam_port { white-space: nowrap; }
 
 		/* UI components */
 		.card { padding: 1em; background: var(--card-bg); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
@@ -179,6 +182,13 @@
 			dest = dest.slice(0, -1);
 			req.open('GET', dest);
 			req.send();
+		}
+
+		// EpocCam applies and is saved at once; re-read afterwards to show the
+		// real state (the listener and mDNS responder take a moment to switch).
+		function epoccamApply() {
+			apiApply('epoccam');
+			setTimeout(function() { apiRead('epoccam'); }, 1500);
 		}
 
 		function apiRead(endp) {
@@ -372,6 +382,7 @@
 			apiRead('mp4');
 			apiRead('night');
 			apiRead('onvif');
+			apiRead('epoccam');
 			apiRead('record');
 			apiRead('rtsp');
 			toggleRecord(document.getElementById('record_state'));
@@ -810,6 +821,32 @@
 						<a href="javascript:apiApply('onvif')" class="btn right">Apply</a>
 					</fieldset>
 				</div>
+			</div>
+			<div class="row epoc-row">
+				<div class="6 col box epoc-box">
+					<fieldset>
+						<legend>EpocCam</legend>
+						<table class="w-100">
+							<tr>
+								<td><label for="epoccam_enable">Enabled</label></td>
+								<td><select id="epoccam_enable">
+									<option value="false">OFF</option>
+									<option value="true">ON</option>
+								</select></td>
+							</tr>
+							<tr>
+								<td>Port</td>
+								<td><span id="epoccam_port"></span></td>
+							</tr>
+							<tr>
+								<td>Status</td>
+								<td><span id="epoccam_status"></span></td>
+							</tr>
+						</table>
+						<a href="javascript:epoccamApply()" class="btn right">Apply</a>
+					</fieldset>
+				</div>
+				<div class="6 col box"></div>
 			</div>
 		</div>
 	</div>

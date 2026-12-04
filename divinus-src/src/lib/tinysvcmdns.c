@@ -1143,6 +1143,10 @@ struct mdns_service {
 
 /////////////////////////////////
 
+static uint32_t iface_addr = 0;   /* network byte order; 0 = let the kernel choose */
+
+void mdnsd_set_interface(uint32_t ip_be) { iface_addr = ip_be; }
+
 static int create_recv_sock() {
   int sd = socket(AF_INET, SOCK_DGRAM, 0);
   if (sd < 0) {
@@ -1150,12 +1154,13 @@ static int create_recv_sock() {
     return sd;
   }
 
-  int r = -1;
-
+  /* every failure below closes the socket: returning with it open left a socket
+     bound to :5353 that nobody read, and a retry would only add another */
   int on = 1;
-  if ((r = setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, (char *)&on, sizeof(on))) < 0) {
+  if (setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, (char *)&on, sizeof(on)) < 0) {
     log_message(LOG_ERR, "recv setsockopt(SO_REUSEADDR): %m");
-    return r;
+    close(sd);
+    return -1;
   }
 
   /* bind to an address */
@@ -1164,30 +1169,45 @@ static int create_recv_sock() {
   serveraddr.sin_family = AF_INET;
   serveraddr.sin_port = htons(MDNS_PORT);
   serveraddr.sin_addr.s_addr = htonl(INADDR_ANY); /* receive multicast */
-  if ((r = bind(sd, (struct sockaddr *)&serveraddr, sizeof(serveraddr))) < 0) {
+  if (bind(sd, (struct sockaddr *)&serveraddr, sizeof(serveraddr)) < 0) {
     log_message(LOG_ERR, "recv bind(): %m");
+    close(sd);
+    return -1;
   }
 
-  // add membership to receiving socket
+  // add membership to receiving socket. With INADDR_ANY the kernel finds the
+  // interface through the routing table and fails (ENODEV) when the default
+  // route has not been installed yet, as can happen right after boot; naming
+  // the interface address avoids that dependency.
   struct ip_mreq mreq;
   memset(&mreq, 0, sizeof(struct ip_mreq));
-  mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+  mreq.imr_interface.s_addr = iface_addr ? iface_addr : htonl(INADDR_ANY);
   mreq.imr_multiaddr.s_addr = inet_addr(MDNS_ADDR);
-  if ((r = setsockopt(sd, IPPROTO_IP, IP_ADD_MEMBERSHIP, (char *)&mreq, sizeof(mreq))) < 0) {
+  if (setsockopt(sd, IPPROTO_IP, IP_ADD_MEMBERSHIP, (char *)&mreq, sizeof(mreq)) < 0) {
     log_message(LOG_ERR, "recv setsockopt(IP_ADD_MEMBERSHIP): %m");
-    return r;
+    close(sd);
+    return -1;
+  }
+
+  // send multicast replies out of that same interface, again without needing a route
+  if (iface_addr) {
+    struct in_addr ifa; ifa.s_addr = iface_addr;
+    if (setsockopt(sd, IPPROTO_IP, IP_MULTICAST_IF, (char *)&ifa, sizeof(ifa)) < 0)
+      log_message(LOG_ERR, "recv setsockopt(IP_MULTICAST_IF): %m");
   }
 
   // enable loopback in case someone else needs the data
-  if ((r = setsockopt(sd, IPPROTO_IP, IP_MULTICAST_LOOP, (char *)&on, sizeof(on))) < 0) {
+  if (setsockopt(sd, IPPROTO_IP, IP_MULTICAST_LOOP, (char *)&on, sizeof(on)) < 0) {
     log_message(LOG_ERR, "recv setsockopt(IP_MULTICAST_LOOP): %m");
-    return r;
+    close(sd);
+    return -1;
   }
 
 #ifdef IP_PKTINFO
-  if ((r = setsockopt(sd, SOL_IP, IP_PKTINFO, (char *)&on, sizeof(on))) < 0) {
+  if (setsockopt(sd, SOL_IP, IP_PKTINFO, (char *)&on, sizeof(on)) < 0) {
     log_message(LOG_ERR, "recv setsockopt(IP_PKTINFO): %m");
-    return r;
+    close(sd);
+    return -1;
   }
 #endif
 
@@ -1310,13 +1330,23 @@ static int process_mdns_pkt(struct mdnsd *svr, struct mdns_pkt *pkt, struct mdns
                    namestr);
       free(namestr);
 
-      // check if it's a unicast query - we ignore those
-      if (qn->unicast_query) {
-        DEBUG_PRINTF("skipping unicast query\n");
-        continue;
-      }
+      // A question with the unicast-response (QU) bit set asks for a unicast reply, but
+      // RFC 6762 5.4 lets a responder answer it by multicast, which is all we do. We used
+      // to skip these, and macOS sets the bit on the first query of every resolution
+      // (TXT, SRV, A ...): records that were not already in its cache never resolved, and
+      // clients such as the ExMachino viewer timed out connecting to the service.
 
       num_ans_added = populate_answers(svr, &reply->rr_ans, qn->name, qn->type);
+
+      // We own the name but hold no record of the type asked for (an AAAA question for
+      // a host that only has an A record): RFC 6762 6.1 wants the NSEC as the answer, so
+      // the client learns there is none. Without it macOS asks for AAAA alongside A when
+      // it resolves a .local host, hears nothing, and sits in "preparing" until its own
+      // timer fires -- the ExMachino viewer gave up after 2 s and never connected.
+      // (populate_answers finds nothing for names we do not own, so this is not sent for them.)
+      if (num_ans_added == 0 && qn->type != RR_NSEC && qn->type != RR_ANY)
+        num_ans_added = populate_answers(svr, &reply->rr_ans, qn->name, RR_NSEC);
+
       reply->num_ans_rr += num_ans_added;
 
       DEBUG_PRINTF("added %d answers\n", num_ans_added);
@@ -1688,6 +1718,8 @@ struct mdnsd *mdnsd_start() {
   server->sockfd = create_recv_sock();
   if (server->sockfd < 0) {
     log_message(LOG_ERR, "unable to create recv socket");
+    close(server->notify_pipe[0]);
+    close(server->notify_pipe[1]);
     free(server);
     return NULL;
   }

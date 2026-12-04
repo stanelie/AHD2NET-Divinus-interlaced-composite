@@ -67,6 +67,25 @@ void app_config_restore(void) {
     }
 }
 
+/* Forget the backup app_config_save() leaves behind. app_config_restore()
+   renames it back over the config on any exit but SIGHUP -- the SIGTERM that
+   init sends on reboot included -- which would silently undo a setting that was
+   meant to persist. Call this once a save should be final. */
+void app_config_commit(void) {
+    char exe_path[PATH_MAX], bak_path[PATH_MAX];
+
+    ssize_t exe_len = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+    if (exe_len > 0) {
+        exe_path[exe_len] = '\0';
+        snprintf(bak_path, sizeof(bak_path), "%s/divinus.yaml.bak", dirname(exe_path));
+        remove(bak_path);
+    }
+    for (const char **path = appconf_paths; *path; path++) {
+        snprintf(bak_path, sizeof(bak_path), "%s.bak", *path);
+        remove(bak_path);
+    }
+}
+
 int app_config_save(void) {
     FILE *file;
 
@@ -136,6 +155,9 @@ int app_config_save(void) {
     fprintf(file, "  enable_auth: %s\n", app_config.rtsp_enable_auth ? "true" : "false");
     fprintf(file, "  auth_user: %s\n", app_config.rtsp_auth_user);
     fprintf(file, "  auth_pass: %s\n", app_config.rtsp_auth_pass);
+
+    fprintf(file, "epoccam:\n");
+    fprintf(file, "  enable: %s\n", app_config.epoccam_enable ? "true" : "false");
 
     fprintf(file, "record:\n");
     fprintf(file, "  enable: %s\n", app_config.record_enable ? "true" : "false");
@@ -251,6 +273,8 @@ enum ConfigError app_config_parse(void) {
     app_config.rtsp_enable_auth = false;
     app_config.rtsp_auth_user[0] = '\0';
     app_config.rtsp_auth_pass[0] = '\0';
+
+    app_config.epoccam_enable = true;   /* on unless switched off: it was always available before the setting existed */
 
     app_config.record_enable = false;
     app_config.record_continuous = false;
@@ -488,6 +512,8 @@ enum ConfigError app_config_parse(void) {
         parse_param_value(
             &ini, "rtsp", "auth_pass", app_config.rtsp_auth_pass);
     }
+
+    parse_bool(&ini, "epoccam", "enable", &app_config.epoccam_enable);
 
     parse_bool(&ini, "stream", "enable", &app_config.stream_enable);
     if (app_config.stream_enable) {

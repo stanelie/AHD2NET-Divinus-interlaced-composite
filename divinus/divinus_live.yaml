@@ -27,7 +27,7 @@ isp:
   flip: false
   antiflicker: 60
 mdns:
-  enable: false
+  enable: true
 onvif:
   enable: false
   enable_auth: false
@@ -40,6 +40,8 @@ rtsp:
   enable_auth: false
   auth_user: admin
   auth_pass: 12345
+epoccam:
+  enable: true
 record:
   enable: false
   continuous: false

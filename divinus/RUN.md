@@ -167,7 +167,154 @@ the hostname when it asks for a lease) and appends the last three MAC octets:
 `/etc/hostname.mac` and leaves a hostname you set by hand alone. It writes flash
 only when the name actually changes.
 
+## EpocCam on/off (Network page)
+
+The ExMachino/EpocCam sender (TCP 5054 + the mDNS `_epoccam._tcp` advert) has its
+own box on the web UI's **Network** page, next to RTSP and ONVIF: an Enabled
+switch, the port, and a live status (`off` / `listening` / `viewer connected`).
+
+- **Default ON.** The config gets an `epoccam:` section (`enable: true|false`); a
+  config without it means ON, so existing units behave as before an upgrade.
+- **Apply takes effect immediately and is saved immediately.** (The RTSP/ONVIF
+  boxes only change the running config until you press Save.) OFF closes the
+  listener, drops any connected viewer and removes the mDNS record, so the viewer
+  stops listing the unit; ON reopens and re-advertises. RTSP, MJPEG and the web
+  UI are not touched.
+- **Layout.** The box sits on its own row under RTSP and ONVIF (with an empty half-width
+  cell beside it) instead of squeezed in as a third column. The page lays that row out
+  as a table, and three cells that each ask for 50% get shrunk by their content, so the
+  box with the least in it became a sliver. On its own row it is always half the page
+  (stacked full width below 50em), it has a 14em floor, and the status text never wraps.
+  The page is compiled into the binary with `.incbin`, which `make` does not track:
+  after editing `res/index.html`, `touch src/server.c` or the old page ships.
+- **API:** `GET /api/epoccam` returns `{"enable":…,"port":5054,"status":"…","saved":…}`;
+  `GET /api/epoccam?enable=false|true` switches it.
+- **Why it commits the save.** `app_config_save()` leaves the previous config as
+  `divinus.yaml.bak`, and `app_config_restore()` renames it back over the config
+  on *any* exit except SIGHUP — including the SIGTERM that `S96divinus stop` and a
+  reboot send. So a stock "Save" can be silently rolled back by the next reboot
+  (seen on a unit: a saved OSD change reverted). `app_config_commit()` deletes the
+  `.bak` after the EpocCam save so that cannot happen to this setting. Other
+  settings saved with the stock Save button are still subject to it.
+- **mDNS:** tinysvcmdns cannot unregister one service, so switching OFF stops and
+  restarts the whole responder (it sends goodbye packets for what it advertised,
+  then comes back with only the hostname record).
+- **A viewer that stops reading must not stall the other streams.** The sender runs
+  on the encoder thread, which also feeds RTSP and MJPEG; a blocking `send()` to a
+  suspended viewer froze them all (measured: MJPEG fell from 4.1 MB to 0.4 MB over
+  the same window). Sends now time out after 100 ms and the viewer is dropped; it
+  can simply reconnect. The viewer's socket is also closed only by its own reader
+  thread, so a dropped viewer can never close a newer one that reused the fd.
+
+Verified on a unit: toggle on/off with a real viewer, the advert on the wire
+(present → gone → back), the stalled-viewer case, rapid flapping, and the
+setting surviving the web Restart (SIGHUP), `S96divinus restart` (SIGTERM) and a
+full reboot — plus a control showing the stock rollback does revert a setting.
+
+## mDNS could stay dead after a boot (unit undiscoverable)
+
+Symptom: the ExMachino viewer cannot find the unit although TCP 5054 is open;
+the divinus log says `[mdns] Failed to start mDNS server!` then `mDNS off; viewer
+must connect by IP:5054`, and `netstat -lnup` shows UDP 5353 held by divinus with
+a large Recv-Q (a socket nobody reads). A `S96divinus restart` made it come back.
+
+Cause (stock tinysvcmdns): `create_recv_sock()` joined the multicast group with
+`imr_interface = INADDR_ANY`, so the kernel must find a route to `224.0.0.251`;
+when divinus starts before DHCP has installed the default route,
+`IP_ADD_MEMBERSHIP` fails (ENODEV) — and the function returned **without closing
+the socket**, with nothing to retry. Reproduced on a unit by deleting the default
+route (`ip route del default`) and restarting divinus.
+
+Fixes: the library now joins and sends on the unit's own interface address
+(`mdnsd_set_interface()`, set from `netinfo` before `mdnsd_start()`), closes the
+socket on every failure path, and `network.c` retries `mdns_start()` every 2 s for
+two minutes if it still fails (then tells the EpocCam sender to advertise). Re-run
+of the same no-default-route test: responder up, advert audible from a PC. The
+retry loop itself could not be provoked on the unit (its BusyBox `nc` has no UDP
+mode) and has only been reviewed, not exercised.
+
+## The Mac viewer found the unit but never connected
+
+Symptom: `dns-sd -B _epoccam._tcp` on the Mac lists the unit and `nc -vz <ip> 5054`
+connects, yet the ExMachino viewer stays on "Searching for camera…", and the unit's log
+never shows a connection from the Mac. Capture the viewer's own log from a clean launch:
+`log stream --predicate 'eventMessage CONTAINS "EpocCam"'`.
+
+**Cause: the macOS viewer app itself, not the unit.** The log's first dial goes straight
+to the advertised IP and fails inside the app (so no name lookup is involved):
+
+    EpocCam: connecting to <unit-ip>:5054
+    EpocCam: conn state -> waiting(POSIXErrorCode 50: Network is down)
+    tccd: IDENTITY_ATTRIBUTION: Failed to copy signing info ... #-67062
+          accessor ... identifier=<ID of InvalidCode>
+
+Error -67062 is `errSecCSUnsigned`: macOS's privacy daemon could not verify the app, so
+it could not attach the Local Network permission to it, and connections to local
+addresses were refused ("Network is down") even though the permission showed as granted
+in System Settings — toggling it did nothing. Two build problems in the viewer repo
+produced that:
+
+- `viewer/build.sh` never runs `codesign`; `lipo` voids the linker's signature and
+  Info.plist and resources are added afterwards, so the bundle has no valid seal.
+- `build-all.sh` zips the release with `zip -qr`, which does not keep symlinks. Every
+  symlink in `Syphon.framework` (`Syphon`, `Resources`, `Headers`, `Versions/Current`)
+  became a copy, and `codesign` then refuses the bundle with "unsealed contents present
+  in the root directory of an embedded framework".
+
+Repair on the Mac (recreate the links, re-sign ad hoc, reset the privacy record, then
+allow the Local Network prompt on the next launch):
+
+    cd /Applications/EpocCamViewer.app/Contents/Frameworks/Syphon.framework
+    rm -rf Versions/Current Headers Resources Syphon
+    ln -s A Versions/Current
+    ln -s Versions/Current/Syphon Syphon
+    ln -s Versions/Current/Resources Resources
+    ln -s Versions/Current/Headers Headers
+    xattr -cr /Applications/EpocCamViewer.app
+    codesign --force --deep --sign - /Applications/EpocCamViewer.app
+    codesign --verify --deep --strict --verbose=2 /Applications/EpocCamViewer.app
+    tccutil reset All ca.exmachina.epoccam-viewer
+
+Confirmed on a MacBook: after this the viewer connected (the unit logged `viewer
+connected from <mac>` and the API reported `viewer connected`). The durable fix is in
+the viewer repo: add `codesign --force --deep --sign - "$APP"` to `build.sh` and package
+with `ditto -c -k --keepParent` or `zip -qry` instead of `zip -qr`.
+
+### Two responder bugs found on the way (real, but not this cause)
+
+While chasing it, raw mDNS queries from a PC showed the vendored tinysvcmdns responder
+mishandled two kinds of question. Both are fixed and checked at the protocol level; the
+Mac failure above turned out to be independent of them, and it is **not known** whether
+the viewer would have connected without these fixes once it was correctly signed.
+
+- **QU questions** (class `0x8001`, "unicast reply requested"; macOS sets it on the first
+  query of every resolution) were skipped by an explicit
+  `// check if it's a unicast query - we ignore those`. They are now answered (by
+  multicast, which RFC 6762 5.4 allows).
+- **AAAA for a name that only has an A record** got no reply. RFC 6762 6.1 wants the NSEC
+  as the answer; the library held it but only attached it as an extra to other answers.
+  It now answers with the NSEC whenever it owns the name but has no record of the type
+  asked, so a resolver that asks A and AAAA together does not wait out its own timer.
+
+Test with raw queries for `<hostname>.local` types A and AAAA and the instance's SRV and
+TXT, in the QM (class 1) and QU (class `0x8001`) forms: all now answer.
+
+## Restarting while a start is still in progress
+
+`S96divinus stop` used to send SIGTERM and return; `restart` then slept a fixed 2 s
+and started a new instance. If the old one was still shutting down (it releases the
+ports and the MPP buffers last) the new one raced it: RTSP and EpocCam failed to
+bind, the video encoder could not initialise, and its stream thread then logged
+`Querying the encoder channel 0 failed with 0xa0088010` in a tight loop. `stop` now
+waits (up to 20 s) for divinus to exit before returning, and only then falls back to
+KILL. Verified by restarting twice, 3 s into each start: 3 of 3 ports, 2 KB of log.
+
 ## Device-handling gotchas
+- **`/tmp` is a 13 MB tmpfs and a runaway log can fill it** (the encoder-error loop
+  above did, in about seven minutes). While it is full, files copied there arrive
+  **empty** — and a `cp` of one over `/etc/init.d/S96divinus` blanked the boot
+  script. After copying anything to a unit, check its size/md5 before installing it,
+  and check `df /tmp` if a copy looks too quick.
 - **Stop/restart via the init script**, not `kill`: `/etc/init.d/S96divinus stop`
   (kills the supervisor first, then divinus) and `... start`. A bare `kill` of
   divinus just triggers a respawn; a bare `-9` still risks wedging the TP9950 i2c
