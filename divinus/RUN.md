@@ -309,6 +309,36 @@ bind, the video encoder could not initialise, and its stream thread then logged
 waits (up to 20 s) for divinus to exit before returning, and only then falls back to
 KILL. Verified by restarting twice, 3 s into each start: 3 of 3 ports, 2 KB of log.
 
+## Updating a unit in place (install.sh)
+
+`divinus/install.sh` (in the `ahd2net-divinus-*.tar.gz` bundle) installs or updates the binary and
+the overlay scripts on a unit that already runs OpenIPC. Things it has to get right, each found the
+hard way:
+
+- **Unpack with `gunzip -c bundle.tar.gz | tar xf -`.** The unit's BusyBox `tar` rejects both
+  `xzf` and `xaf`; the instruction in the v1.0.0-v1.2.0 notes never worked.
+- **Keep the unit's config.** The first version copied the release sample over
+  `/etc/divinus.yaml` unconditionally, which silently reverted whatever had been set in the web UI
+  (bitrate, OSD). The sample is now installed only when there is no config.
+- **Commit the config before stopping divinus.** A stale `divinus.yaml.bak` is rolled back over the
+  config on any exit but SIGHUP; the installer deletes it first (see "EpocCam on/off").
+- **Stop, and wait, before touching the binary** — and do not trust the unit's old `S96divinus stop`,
+  which returned at once. Every supervisor is killed first so nothing respawns divinus mid-swap.
+- **Remove the old binary before copying the new one.** The jffs2 overlay is ~768 KB and the binary
+  ~410 KB, so it cannot hold both; a copy over the running file can fail for lack of space. The
+  old binary is kept in `/tmp` and put back if the new one does not land, so a failure never leaves
+  the unit without divinus.
+- **Clear the boot counter** (`devmem` on the `bootcount@` node). If earlier boots left it at the
+  limit, the next reboot is FAILSAFE before the new `S99bootok` can run.
+- Verify the bundle first (all files present, binary not truncated, scripts parse) so a damaged
+  download changes nothing.
+
+Tested on a unit with the real tarball: a broken bundle (truncated binary) is refused with
+nothing touched and divinus undisturbed; an update in place keeps the config byte-identical and
+ends with all three ports up and the boot counter clear; a fresh unit (config removed) gets the
+sample. **Not exercised:** putting the old binary back after a failed write — that failure could
+not be provoked safely, so that branch is reviewed, not run.
+
 ## Device-handling gotchas
 - **`/tmp` is a 13 MB tmpfs and a runaway log can fill it** (the encoder-error loop
   above did, in about seven minutes). While it is full, files copied there arrive

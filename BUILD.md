@@ -69,7 +69,11 @@ pieces — see `divinus/RUN.md` for the full list and why each matters):
 | `/etc/init.d/S32macname` | `divinus/S32macname` (unique hostname per unit, from its MAC) |
 | `/etc/init.d/S99bootok` | `divinus/S99bootok` (boot-health check — **required**, see below) |
 
-`divinus/install.sh` does all of this (and the majestic step below) on the
+`divinus/install.sh` does all of this (and the majestic step below) on the unit, and is
+safe to re-run to update one: it keeps your `/etc/divinus.yaml` (the sample goes in only on
+a fresh unit) and restores the old binary if the new one cannot be written. Unpack the
+tarball with `gunzip -c ahd2net-divinus-*.tar.gz | tar xf -`; the unit's BusyBox `tar` has no
+`-z`, so `tar xzf` does not work there. It
 device. Also whiteout `S95majestic` in the overlay so majestic does not autostart
 and hold ports 80/554. The stock `/rom` `gk7205v200_vi.ko` is used as-is (no
 kernel patch — progressive capture + software weave needs none).
